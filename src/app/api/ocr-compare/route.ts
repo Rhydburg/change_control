@@ -14,7 +14,6 @@ import { NextResponse } from "next/server";
 import { createLogger } from "@/lib/logger";
 import { randomUUID } from "crypto";
 
-const OPENROUTER_API_KEY = process.env.OPENROUTER_API_KEY;
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
 const MODEL = process.env.OPENROUTER_MODEL ?? "google/gemini-2.5-pro";
 
@@ -26,6 +25,7 @@ export async function POST(req: Request) {
   log.info(`Request received at ${new Date().toISOString()}`);
 
   try {
+    const OPENROUTER_API_KEY = process.env.OPENROUTER_API_KEY?.trim();
     if (!OPENROUTER_API_KEY) {
       log.error("OPENROUTER_API_KEY is not set");
       return NextResponse.json(
