@@ -1,228 +1,193 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
+/**
+ * POST /api/ocr-compare
+ *
+ * Phase 2: Take pre-extracted text from Phase 1 and send to Gemini (via OpenRouter)
+ * for pharmaceutical artwork comparison. Returns HTML comparison result.
+ *
+ * Body (JSON): { text1: string, text2: string, fileName1?: string, fileName2?: string, sessionId?: string }
+ * Returns: { comparison: string (HTML) }
+ */
+
 export const runtime = "nodejs";
 
 import { NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
+import { createLogger } from "@/lib/logger";
+import { randomUUID } from "crypto";
 
-// Initialize Supabase client
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!
-);
+const OPENROUTER_API_KEY = process.env.OPENROUTER_API_KEY;
+const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
+const MODEL = process.env.OPENROUTER_MODEL ?? "google/gemini-2.5-pro";
 
 export async function POST(req: Request) {
+  const sessionId = randomUUID().slice(0, 8);
+  const log = createLogger(`compare-${sessionId}`);
+
+  log.info(`=== OCR Compare Session ${sessionId} started ===`);
+  log.info(`Request received at ${new Date().toISOString()}`);
+
   try {
-    const formData = await req.formData();
-    const file1 = formData.get("file1") as File;
-    const file2 = formData.get("file2") as File;
-
-    if (!file1 || !file2) return NextResponse.json({ error: "Missing files" }, { status: 400 });
-
-    const urls = [];
-    
-    // Upload both files to Supabase Storage
-    for (const file of [file1, file2]) {
-      const fileName = `${Date.now()}-${file.name}`;
-      const { data, error } = await supabase.storage
-        .from("artworks") // REPLACE with your actual Supabase public bucket name
-        .upload(fileName, file);
-
-      if (error) {
-        console.log(error);
-        throw error;
-      }
-
-      // Get public URL
-      const { data: { publicUrl } } = supabase.storage.from("artworks").getPublicUrl(data.path);
-      urls.push(publicUrl);
+    if (!OPENROUTER_API_KEY) {
+      log.error("OPENROUTER_API_KEY is not set");
+      return NextResponse.json(
+        { error: "Server misconfigured: OPENROUTER_API_KEY is missing" },
+        { status: 500 }
+      );
     }
 
-    // Call OpenRouter API with the vision model (using Claude 3.5 Sonnet as an example)
-//     const openRouterRes = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-//   method: "POST",
-//   headers: {
-//     Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
-//     "Content-Type": "application/json",
-//     "HTTP-Referer": "http://localhost:3000",
-//     "X-Title": "Artwork Comparator",
-//   },
-//   body: JSON.stringify({
-//     model: "anthropic/claude-haiku-4.5", // Change this to a model that supports web browsing/file reading if needed
-//     messages: [
-//       {
-//         role: "user",
-//         content: `Please compare these two artworks/files. Here are the links:\n\nFile 1: ${urls[0]}\nFile 2: ${urls[1]}`
-//       }
-//     ]
-//   })
-// });
-// const anthropicRes = await fetch('https://api.anthropic.com/v1/chat/completions', {
-//   method: 'POST',
-//   headers: {
-//     'Content-Type': 'application/json',
-//     'X-API-Key': `${process.env.ANTHROPIC_API_KEY}`,
-//     'anthropic-version': '2023-06-01'
-//   },
-//   body: JSON.stringify({
-//     model: "claude-haiku-4-5",
-//     messages: [
-//       {
-//         role: "user",
-//         content: `Please compare these two artworks/files. Here are the links:\n\nFile 1: ${urls[0]}\nFile 2: ${urls[1]}`
-//       }
-//     ]
-//   })
-// });
+    // ── Step 1: Parse JSON body ───────────────────────────────────────────
+    log.step("STEP 1", "Parsing request body");
 
-    // Gemini REST API
-    // gemini-2.5-flash (Working)
-    // gemma-3n-e2b-it (Working)
-    // gemini-2.5-pro (Working)
-    // gemini-2.5-flash-lite
-// const geminiRes = await fetch(
-//   `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent?key=${process.env.GEMINI_API_KEY}`,
-//   {
-//     method: "POST",
-//     headers: { "Content-Type": "application/json" },
-//     body: JSON.stringify({
-//       contents: [
-//         {
-//           role: "user",
-//           parts: [
-//             {
-//               text: `
-// SYSTEM INSTRUCTION:
-// Download files from given URLS and extract text from them and return in HTML format only. 
-// Don't show any metaData. 
-// Only extracted text from downloaded files in HTML form. 
-// No dummy text or any text from your training data. 
-// If you can't read it then say so. 
-// URL1: ${urls[0]}
-// URL2: ${urls[1]}
-//               `,
-//             },
-//           ],
-//         },
-//       ],
-//     }),
-//   }
-// );
-// 1. Upload files first (resumable upload)
-const uploadRes1 = await fetch(
-  `https://generativelanguage.googleapis.com/upload/v1beta/files?key=${process.env.GEMINI_API_KEY}`,
-  {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Goog-Upload-Protocol": "resumable",
-      "X-Goog-Upload-Command": "start",
-      "X-Goog-Upload-Header-Content-Length": file1.size.toString(),
-      "X-Goog-Upload-Header-Content-Type": file1.type,
-    },
-    body: JSON.stringify({
-      file: { displayName: `artwork1-${Date.now()}` }
-    })
-  }
-);
+    const body = await req.json();
+    const { text1, text2, fileName1 = "File 1", fileName2 = "File 2" } = body as {
+      text1: string;
+      text2: string;
+      fileName1?: string;
+      fileName2?: string;
+      sessionId?: string;
+    };
 
-// 2. Get upload URL from headers, upload bytes
-const uploadUrl1 = uploadRes1.headers.get("x-goog-upload-url");
-const file1Res = await fetch(uploadUrl1!, {
-  method: "POST",
-  headers: {
-    "Content-Length": file1.size.toString(),
-    "X-Goog-Upload-Offset": "0",
-    "X-Goog-Upload-Command": "upload, finalize"
-  },
-  body: file1.stream()
-});
+    if (!text1 || !text2) {
+      log.error("Missing text1 or text2 in request body");
+      return NextResponse.json({ error: "Missing extracted text" }, { status: 400 });
+    }
 
-// 3. Wait for processing (poll if needed)
-const file1Data = await file1Res.json();
-const file1Uri = file1Data.file.uri;
+    log.info(`text1 length: ${text1.length} chars (${fileName1})`);
+    log.info(`text2 length: ${text2.length} chars (${fileName2})`);
+    log.step("STEP 1 DONE", "Request body parsed");
 
-// Repeat for file2...
+    // ── Step 2: Build comparison prompt ───────────────────────────────────
+    log.step("STEP 2", "Building comparison prompt");
 
+    const prompt = `You are a strict, literal pharmaceutical regulatory expert preparing an Artwork Change Control comparison.
 
-const uploadRes2 = await fetch(
-  `https://generativelanguage.googleapis.com/upload/v1beta/files?key=${process.env.GEMINI_API_KEY}`,
-  {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Goog-Upload-Protocol": "resumable",
-      "X-Goog-Upload-Command": "start",
-      "X-Goog-Upload-Header-Content-Length": file2.size.toString(),
-      "X-Goog-Upload-Header-Content-Type": file2.type,
-    },
-    body: JSON.stringify({
-      file: { displayName: `artwork2-${Date.now()}` }
-    })
-  }
-);
+The text below was OCR-extracted from two pharmaceutical artwork PDF files. Use ONLY this extracted text — do not invent or assume data.
 
-// 2. Get upload URL from headers, upload bytes
-const uploadUrl2 = uploadRes2.headers.get("x-goog-upload-url");
-const file2Res = await fetch(uploadUrl2!, {
-  method: "POST",
-  headers: {
-    "Content-Length": file2.size.toString(),
-    "X-Goog-Upload-Offset": "0",
-    "X-Goog-Upload-Command": "upload, finalize"
-  },
-  body: file2.stream()
-});
+CRITICAL ANTI-HALLUCINATION RULES:
+- VERBATIM EXTRACTION ONLY: Copy text exactly as it appears. Do NOT summarize or paraphrase.
+- DO NOT INVENT DATA: If a field is missing in one file, output "Not mentioned".
+- Compare ONLY DIFFERENCES. Ignore and omit identical content.
+- Keep File 1 data in CURRENT column, File 2 data in NEW column ALWAYS.
 
-// 3. Wait for processing (poll if needed)
-const file2Data = await file2Res.json();
-const file2Uri = file2Data.file.uri;
+ALIGNMENT & NORMALIZATION RULES:
+1. MASTER INVENTORY: Identify every component in EITHER file and compare side-by-side.
+2. COMPONENT NORMALIZATION:
+   - Map 'Mono Carton', 'Box', 'Outer Packaging' to [CARTON].
+   - Map 'Tube', 'Primary Label' to [LABEL].
+   - Map 'Alu-Alu', 'Blister', 'Aluminium Strip' to [FOIL].
+   - Map 'Package Insert', 'Leaflet' to [PACKING INSERT].
+3. Use the 'Component' field within embedded technical spec tables as primary anchor.
 
+OUTPUT STRUCTURE:
+1. An HTML comment block <!-- REASONING: brief diff summary -->
+2. The final HTML Table.
 
-// 4. Use file URIs in generateContent
-const geminiRes = await fetch(
-  `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent?key=${process.env.GEMINI_API_KEY}`,
-  {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      contents: [{
-        parts: [
-          { text: "Extract data from these pharmaceutical artworks. No response from training data, no metaData. Only get data from what's inside the files in HTML format only " },
-          { 
-            file_data: { 
-              mime_type: file1.type, 
-              file_uri: file1Uri 
-            } 
-          },
-          { 
-            file_data: { 
-              mime_type: file2.type, 
-              file_uri: file2Uri 
-            } 
-          }
-        ]
-      }]
-    })
-  }
-);
+<output_format>
+<table style="width:100%; border-collapse:collapse; border:1px solid #000; font-family:Arial,sans-serif; font-size:13px;">
+  <tr style="background:#f0f0f0;">
+    <td colspan="3" style="padding:10px; font-weight:bold; border:1px solid #000;">CL#### - DOCUMENT_CODE - PRODUCT NAME</td>
+  </tr>
+  <tr style="background:#e8e8e8;">
+    <td style="padding:8px; border:1px solid #000; font-weight:bold; width:33%;">Current / Previous State</td>
+    <td style="padding:8px; border:1px solid #000; font-weight:bold; width:33%;">New / Revised State</td>
+    <td style="padding:8px; border:1px solid #000; font-weight:bold; width:34%;">Scientific Rationale</td>
+  </tr>
+  <tr>
+    <td style="padding:8px; border:1px solid #000; vertical-align:top;">[CARTON]<br>1. [diff]<br><br>[FOIL]<br>1. [diff]</td>
+    <td style="padding:8px; border:1px solid #000; vertical-align:top;">[CARTON]<br>1. [diff]<br><br>[FOIL]<br>1. [diff]</td>
+    <td style="padding:8px; border:1px solid #000; vertical-align:top;">Scientific rationale...</td>
+  </tr>
+</table>
+</output_format>
 
-    console.log("Gemini API response status:", geminiRes.status);
+FORMATTING RULES:
+1. ALL styling INLINE only. NO <style> tags.
+2. Use <br> to separate items. Do NOT use <ul> or <ol>.
+3. Numbered lists (1., 2., 3.) within columns.
+4. Bold component names: <strong style="font-weight:bold;">[CARTON]</strong>.
+5. EXACTLY 3 ROWS TOTAL (header + column-names + data).
 
-    const aiData = await geminiRes.json();
-    console.log(aiData);
+---
 
-    const response = aiData?.candidates?.[0]?.content?.parts?.[0]?.text;
-    console.log(response);
-    const cleanJson =  response.replace(/```json/g, '').replace(/```/g, '');
-    const cleanJson1 =  response.replace(/```html/g, '').replace(/```/g, '');
-    // const comparison = JSON.parse(cleanJson);
-    const comparison = cleanJson1;
-    if (!comparison) throw new Error(aiData?.error?.message || "No response from Gemini");
+=== EXTRACTED TEXT — FILE 1 (Current/Previous): ${fileName1} ===
 
-    return NextResponse.json({ comparison, urls });
+${text1}
 
-  } catch (error: any) {
-    console.log(error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+---
+
+=== EXTRACTED TEXT — FILE 2 (New/Revised): ${fileName2} ===
+
+${text2}
+
+---
+
+Provide the HTML comparison output now.`.trim();
+
+    log.info(`Prompt length: ${prompt.length} chars`);
+    log.step("STEP 2 DONE", "Prompt built");
+
+    // ── Step 3: Call Gemini via OpenRouter ────────────────────────────────
+    log.step("STEP 3", `Calling ${MODEL} via OpenRouter for comparison`);
+
+    const aiRes = await fetch(OPENROUTER_URL, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${OPENROUTER_API_KEY}`,
+        "Content-Type": "application/json",
+        "HTTP-Referer": process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000",
+        "X-Title": "Change Control",
+      },
+      body: JSON.stringify({
+        model: MODEL,
+        temperature: 0.0,
+        top_p: 0.1,
+        top_k: 1,
+        messages: [{ role: "user", content: prompt }],
+      }),
+    });
+
+    const aiData = await aiRes.json();
+
+    if (!aiRes.ok) {
+      const errMsg = aiData?.error?.message || "OpenRouter request failed";
+      log.error(`OpenRouter API error (${aiRes.status}): ${errMsg}`);
+      return NextResponse.json({ error: errMsg, details: aiData }, { status: aiRes.status });
+    }
+
+    log.info("OpenRouter API call succeeded");
+    log.step("STEP 3 DONE", "Response received");
+
+    // ── Step 4: Extract and sanitize response ─────────────────────────────
+    log.step("STEP 4", "Extracting HTML from model response");
+
+    const content = aiData?.choices?.[0]?.message?.content;
+    const rawText: string =
+      typeof content === "string"
+        ? content
+        : Array.isArray(content)
+          ? content.map((p: { text?: string }) => p?.text ?? "").join("")
+          : "";
+
+    if (!rawText) {
+      log.error("Model returned empty response");
+      throw new Error(aiData?.error?.message || "No response from model");
+    }
+
+    const comparison = rawText
+      .replace(/```html/gi, "")
+      .replace(/```json/gi, "")
+      .replace(/```/g, "")
+      .trim();
+
+    log.info(`Comparison HTML length: ${comparison.length} chars`);
+    log.step("STEP 4 DONE", "Comparison HTML ready");
+
+    // ── Done ──────────────────────────────────────────────────────────────
+    log.info(`=== Session ${sessionId} completed successfully ===`);
+
+    return NextResponse.json({ comparison, sessionId, logFile: log.logFile });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    log.error(`Fatal error: ${message}`);
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 }
