@@ -6,10 +6,11 @@ import { NextResponse } from "next/server";
 import { createLogger } from "@/lib/logger";
 import { randomUUID } from "crypto";
 
-const GEMINI_API_KEY = process.env.GEMINI_API_KEY!;
-const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-pro-preview:generateContent?key=${GEMINI_API_KEY}`;
+// ─── OpenRouter helpers (replaces Gemini upload + generateContent) ────────────
 
-// ─── Helpers ──────────────────────────────────────────────────────────────────
+const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
+const OPENROUTER_MODEL = process.env.OPENROUTER_MODEL ?? "google/gemini-2.5-pro";
+const MAX_TOKENS = Number(process.env.OPENROUTER_MAX_TOKENS ?? 32000);
 
 async function sleep(ms: number) {
   return new Promise((r) => setTimeout(r, ms));
@@ -32,80 +33,48 @@ async function withRetry<T>(fn: () => Promise<T>, label: string, attempts = 3): 
   throw lastErr;
 }
 
-// ─── Gemini Files API ─────────────────────────────────────────────────────────
+// No upload step on OpenRouter: the file is sent inline as a base64 data URL.
+async function fileToPart(file: File): Promise<Record<string, unknown>> {
+  const buf = Buffer.from(await file.arrayBuffer());
+  const mime = file.type || "application/pdf";
+  const dataUrl = `data:${mime};base64,${buf.toString("base64")}`;
+  if (mime.startsWith("image/")) {
+    return { type: "image_url", image_url: { url: dataUrl } };
+  }
+  return { type: "file", file: { filename: file.name || "document.pdf", file_data: dataUrl } };
+}
 
-async function uploadFileToGemini(file: File) {
-  const startRes = await withRetry(() => fetch(
-    `https://generativelanguage.googleapis.com/upload/v1beta/files?key=${GEMINI_API_KEY}`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Goog-Upload-Protocol": "resumable",
-        "X-Goog-Upload-Command": "start",
-        "X-Goog-Upload-Header-Content-Length": file.size.toString(),
-        "X-Goog-Upload-Header-Content-Type": file.type || "application/octet-stream",
-      },
-      body: JSON.stringify({ file: { displayName: `${Date.now()}-${file.name}` } }),
-    }
-  ), `upload-start:${file.name}`);
+async function callOpenRouter(content: object[]): Promise<string> {
+  const apiKey = process.env.OPENROUTER_API_KEY;
+  if (!apiKey) throw new Error("OPENROUTER_API_KEY is not set");
 
-  if (!startRes.ok) throw new Error(`Upload start failed: ${await startRes.text()}`);
-  const uploadUrl = startRes.headers.get("x-goog-upload-url");
-  if (!uploadUrl) throw new Error("Missing Gemini upload URL");
-
-  const buffer = Buffer.from(await file.arrayBuffer());
-  const uploadRes = await withRetry(() => fetch(uploadUrl, {
+  const res = await withRetry(() => fetch(OPENROUTER_URL, {
     method: "POST",
     headers: {
-      "Content-Length": buffer.length.toString(),
-      "Content-Type": file.type || "application/octet-stream",
-      "X-Goog-Upload-Offset": "0",
-      "X-Goog-Upload-Command": "upload, finalize",
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+      "HTTP-Referer": process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000",
+      "X-Title": "Change Control",
     },
-    body: buffer,
-  }), `upload-finalize:${file.name}`);
-
-  if (!uploadRes.ok) throw new Error(`Upload finalize failed: ${await uploadRes.text()}`);
-  const uploaded = await uploadRes.json();
-  const fileName = uploaded?.file?.name;
-  const fileUri  = uploaded?.file?.uri;
-  if (!fileName || !fileUri) throw new Error("Gemini upload returned no name/uri");
-  return { fileName, fileUri, mimeType: file.type || "application/octet-stream" };
-}
-
-async function waitForGeminiFileActive(fileName: string) {
-  for (let i = 0; i < 24; i++) {
-    const res = await withRetry(
-      () => fetch(`https://generativelanguage.googleapis.com/v1beta/${fileName}?key=${GEMINI_API_KEY}`),
-      `poll:${fileName}`
-    );
-    if (!res.ok) throw new Error(`File poll failed: ${await res.text()}`);
-    const data  = await res.json();
-    const state = (data?.state ?? data?.file?.state ?? "").toUpperCase();
-    if (state === "ACTIVE") return;
-    if (state === "FAILED") throw new Error("Gemini file processing failed");
-    await sleep(2500);
-  }
-  throw new Error("Timed out waiting for Gemini file");
-}
-
-// ─── Gemini call ──────────────────────────────────────────────────────────────
-
-async function callGemini(parts: object[]): Promise<string> {
-  const res = await withRetry(() => fetch(GEMINI_URL, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      generationConfig: { temperature: 0.0, topK: 1, topP: 0.1, maxOutputTokens: 65536 },
-      contents: [{ role: "user", parts }],
+      model: OPENROUTER_MODEL,
+      temperature: 0.0,
+      top_p: 0.1,
+      top_k: 1,
+      max_tokens: MAX_TOKENS,
+      messages: [{ role: "user", content }],
     }),
-  }), "gemini");
+  }), "openrouter");
 
-  const data = await res.json();
-  if (!res.ok) throw new Error(data?.error?.message || `Gemini failed (${res.status})`);
-  const text: string = data?.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
-  if (!text) throw new Error(data?.error?.message || "Gemini returned empty response");
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data?.error?.message || `OpenRouter failed (${res.status})`);
+
+  const msg = data?.choices?.[0]?.message?.content;
+  const text: string =
+    typeof msg === "string" ? msg
+    : Array.isArray(msg) ? msg.map((p: any) => p?.text ?? "").join("")
+    : "";
+  if (!text) throw new Error(data?.error?.message || "OpenRouter returned empty response");
   return text;
 }
 
@@ -264,26 +233,20 @@ export async function POST(req: Request) {
     log.info(`file: "${file.name}" | ${(file.size / 1024 / 1024).toFixed(2)} MB`);
     log.info(`target language: ${targetLanguage}`);
 
-    // 2. Upload file to Gemini
-    log.info("Uploading file to Gemini…");
-    const uploaded = await uploadFileToGemini(file);
-    log.info(`file URI: ${uploaded.fileUri}`);
+    // 2. Encode file inline (no upload step on OpenRouter)
+    log.info("Encoding file for OpenRouter…");
+    const filePart = await fileToPart(file);
 
-    // 3. Wait for file to be ACTIVE
-    log.info("Waiting for file to become ACTIVE…");
-    await waitForGeminiFileActive(uploaded.fileName);
-    log.info("file → ACTIVE");
-
-    // 4. Single Gemini call — file + translation prompt
-    log.info("Running Gemini translation call…");
+    // 3. Single OpenRouter call — prompt + file
+    log.info(`Running translation call via OpenRouter (${OPENROUTER_MODEL})…`);
     const t = Date.now();
-    const rawResult = await callGemini([
-      { text: buildTranslationPrompt(file.name, targetLanguage) },
-      { file_data: { mime_type: uploaded.mimeType, file_uri: uploaded.fileUri } },
+    const rawResult = await callOpenRouter([
+      { type: "text", text: buildTranslationPrompt(file.name, targetLanguage) },
+      filePart,
     ]);
-    log.info(`Gemini call done in ${((Date.now() - t) / 1000).toFixed(1)}s`);
+    log.info(`OpenRouter call done in ${((Date.now() - t) / 1000).toFixed(1)}s`);
 
-    // 5. Clean up result — strip markdown fences if any
+    // 4. Clean up result — strip markdown fences if any
     const translationHtml = rawResult
       .replace(/```html/gi, "")
       .replace(/```json/gi, "")
@@ -297,9 +260,8 @@ export async function POST(req: Request) {
       translation: translationHtml,
       fileName: file.name,
       targetLanguage,
-      fileUri: uploaded.fileUri,
+      fileUri: null,
     });
-
   } catch (err: any) {
     log.error(`Fatal: ${err?.message || err}`);
     console.error("[translate]", err);
