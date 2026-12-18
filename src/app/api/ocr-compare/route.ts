@@ -1,8 +1,8 @@
 /**
  * POST /api/ocr-compare
  *
- * Phase 2: Take pre-extracted text from Phase 1 and send to Gemini for
- * pharmaceutical artwork comparison. Returns HTML comparison result.
+ * Phase 2: Take pre-extracted text from Phase 1 and send to Gemini (via OpenRouter)
+ * for pharmaceutical artwork comparison. Returns HTML comparison result.
  *
  * Body (JSON): { text1: string, text2: string, fileName1?: string, fileName2?: string, sessionId?: string }
  * Returns: { comparison: string (HTML) }
@@ -14,8 +14,9 @@ import { NextResponse } from "next/server";
 import { createLogger } from "@/lib/logger";
 import { randomUUID } from "crypto";
 
-const GEMINI_API_KEY = process.env.GEMINI_API_KEY!;
-const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent?key=${GEMINI_API_KEY}`;
+const OPENROUTER_API_KEY = process.env.OPENROUTER_API_KEY;
+const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
+const MODEL = process.env.OPENROUTER_MODEL ?? "google/gemini-2.5-pro";
 
 export async function POST(req: Request) {
   const sessionId = randomUUID().slice(0, 8);
@@ -25,6 +26,14 @@ export async function POST(req: Request) {
   log.info(`Request received at ${new Date().toISOString()}`);
 
   try {
+    if (!OPENROUTER_API_KEY) {
+      log.error("OPENROUTER_API_KEY is not set");
+      return NextResponse.json(
+        { error: "Server misconfigured: OPENROUTER_API_KEY is missing" },
+        { status: 500 }
+      );
+    }
+
     // ── Step 1: Parse JSON body ───────────────────────────────────────────
     log.step("STEP 1", "Parsing request body");
 
@@ -46,8 +55,8 @@ export async function POST(req: Request) {
     log.info(`text2 length: ${text2.length} chars (${fileName2})`);
     log.step("STEP 1 DONE", "Request body parsed");
 
-    // ── Step 2: Build Gemini prompt ───────────────────────────────────────
-    log.step("STEP 2", "Building Gemini comparison prompt");
+    // ── Step 2: Build comparison prompt ───────────────────────────────────
+    log.step("STEP 2", "Building comparison prompt");
 
     const prompt = `You are a strict, literal pharmaceutical regulatory expert preparing an Artwork Change Control comparison.
 
@@ -116,47 +125,51 @@ Provide the HTML comparison output now.`.trim();
     log.info(`Prompt length: ${prompt.length} chars`);
     log.step("STEP 2 DONE", "Prompt built");
 
-    // ── Step 3: Call Gemini ───────────────────────────────────────────────
-    log.step("STEP 3", "Calling Gemini 2.5 Pro for comparison");
+    // ── Step 3: Call Gemini via OpenRouter ────────────────────────────────
+    log.step("STEP 3", `Calling ${MODEL} via OpenRouter for comparison`);
 
-    const geminiRes = await fetch(GEMINI_URL, {
+    const aiRes = await fetch(OPENROUTER_URL, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        Authorization: `Bearer ${OPENROUTER_API_KEY}`,
+        "Content-Type": "application/json",
+        "HTTP-Referer": process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000",
+        "X-Title": "Change Control",
+      },
       body: JSON.stringify({
-        generationConfig: {
-          temperature: 0.0,
-          topK: 1,
-          topP: 0.1,
-        },
-        contents: [
-          {
-            role: "user",
-            parts: [{ text: prompt }],
-          },
-        ],
+        model: MODEL,
+        temperature: 0.0,
+        top_p: 0.1,
+        top_k: 1,
+        messages: [{ role: "user", content: prompt }],
       }),
     });
 
-    const aiData = await geminiRes.json();
+    const aiData = await aiRes.json();
 
-    if (!geminiRes.ok) {
-      const errMsg = aiData?.error?.message || "Gemini request failed";
-      log.error(`Gemini API error: ${errMsg}`);
-      return NextResponse.json({ error: errMsg, details: aiData }, { status: geminiRes.status });
+    if (!aiRes.ok) {
+      const errMsg = aiData?.error?.message || "OpenRouter request failed";
+      log.error(`OpenRouter API error (${aiRes.status}): ${errMsg}`);
+      return NextResponse.json({ error: errMsg, details: aiData }, { status: aiRes.status });
     }
 
-    log.info("Gemini API call succeeded");
-    log.step("STEP 3 DONE", "Gemini response received");
+    log.info("OpenRouter API call succeeded");
+    log.step("STEP 3 DONE", "Response received");
 
     // ── Step 4: Extract and sanitize response ─────────────────────────────
-    log.step("STEP 4", "Extracting HTML from Gemini response");
+    log.step("STEP 4", "Extracting HTML from model response");
 
+    const content = aiData?.choices?.[0]?.message?.content;
     const rawText: string =
-      aiData?.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
+      typeof content === "string"
+        ? content
+        : Array.isArray(content)
+          ? content.map((p: { text?: string }) => p?.text ?? "").join("")
+          : "";
 
     if (!rawText) {
-      log.error("Gemini returned empty response");
-      throw new Error(aiData?.error?.message || "No response from Gemini");
+      log.error("Model returned empty response");
+      throw new Error(aiData?.error?.message || "No response from model");
     }
 
     const comparison = rawText
