@@ -3,6 +3,7 @@
 import { useState, useRef, useCallback } from "react";
 import ResultPreview from "../../components/ResultPreview";
 import { WarningDropdown } from "./ocr-compare/page";
+import { compareArtworks } from "@/lib/compareArtworks";
 
 // ─── Types ────────────────────────────────────────────────
 type FileSlot = {
@@ -241,6 +242,7 @@ export default function Home() {
     { file: null, preview: null },
   ]);
   const [loading, setLoading] = useState(false);
+  const [status, setStatus] = useState("");
   const [result, setResult] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -267,26 +269,24 @@ export default function Home() {
 
   const handleCompare = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!slots[0].file || !slots[1].file) return;
+    const file1 = slots[0].file;
+    const file2 = slots[1].file;
+    if (!file1 || !file2) return;
 
     setLoading(true);
     setResult(null);
     setError(null);
-
-    const formData = new FormData();
-    formData.append("file1", slots[0].file);
-    formData.append("file2", slots[1].file);
+    setStatus("Starting…");
 
     try {
-      const res = await fetch("/api/extraction", { method: "POST", body: formData });
-      const data = await res.json();
-      if (data.error) throw new Error(data.error);
-      setResult(data.comparison);
+      const { comparison } = await compareArtworks(file1, file2, setStatus);
+      setResult(comparison);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     } catch (err: any) {
       setError(err.message || "Something went wrong.");
     } finally {
       setLoading(false);
+      setStatus("");
     }
   };
 
@@ -415,7 +415,7 @@ export default function Home() {
               <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
                 <div className="progress-bar"><div className="progress-bar-fill" /></div>
                 <p style={{ fontSize: "0.78rem", color: "var(--primary)", textAlign: "center", fontWeight: 500 }}>
-                  Uploading &amp; analysing…
+                  {status || "Uploading & analysing…"}
                 </p>
               </div>
             )}
