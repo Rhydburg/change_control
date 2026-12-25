@@ -11,7 +11,7 @@ export async function askModel(content: Part[], json = false): Promise<string> {
   const body = JSON.stringify({
     model: MODEL,
     max_tokens: Number(process.env.OPENROUTER_MAX_TOKENS ?? 60000),
-    reasoning: { effort: "high" },
+    reasoning: { effort: process.env.OPENROUTER_REASONING ?? "high" },
     ...(json ? { response_format: { type: "json_object" } } : {}),
     messages: [{ role: "user", content }],
   });
