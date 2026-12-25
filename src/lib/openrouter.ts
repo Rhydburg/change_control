@@ -4,14 +4,14 @@ export type Part =
   | { type: "text"; text: string }
   | { type: "image_url"; image_url: { url: string } };
 
-export async function askModel(content: Part[], json = false): Promise<string> {
+export async function askModel(content: Part[], json = false, effort?: string): Promise<string> {
   const key = process.env.OPENROUTER_API_KEY?.trim();
   if (!key) throw new Error("OPENROUTER_API_KEY is not set");
 
   const body = JSON.stringify({
     model: MODEL,
     max_tokens: Number(process.env.OPENROUTER_MAX_TOKENS ?? 60000),
-    reasoning: { effort: process.env.OPENROUTER_REASONING ?? "high" },
+    reasoning: { effort: effort ?? process.env.OPENROUTER_REASONING ?? "high" },
     ...(json ? { response_format: { type: "json_object" } } : {}),
     messages: [{ role: "user", content }],
   });
