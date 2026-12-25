@@ -9,7 +9,7 @@ import { randomUUID } from "crypto";
 // ─── OpenRouter helpers (replaces Gemini upload + generateContent) ────────────
 
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
-const OPENROUTER_MODEL = process.env.OPENROUTER_MODEL ?? "google/gemini-2.5-pro";
+const OPENROUTER_MODEL = process.env.OPENROUTER_MODEL ?? "~google/gemini-pro-latest";
 const MAX_TOKENS = Number(process.env.OPENROUTER_MAX_TOKENS ?? 32000);
 
 async function sleep(ms: number) {
