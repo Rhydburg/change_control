@@ -10,6 +10,7 @@ const DPI = Number(process.env.RENDER_DPI ?? 300);
 const TILE = 2000;
 const OVERLAP = 200;
 const MAX_TILES = 60; // per page
+const TILE_PARALLEL = Number(process.env.RENDER_PARALLEL ?? 3); // tiles rendered at once
 
 export type PageImages = { overview: Buffer; tiles: Buffer[] };
 
@@ -45,10 +46,12 @@ export async function renderPdf(pdf: Buffer): Promise<PageImages[]> {
       };
 
       const overview = await shoot(`p${n}-full`, ["-scale-to", "2000"]);
+      const coords = ys.flatMap((y) => xs.map((x) => [x, y] as const));
       const tiles: Buffer[] = [];
-      for (const y of ys) for (const x of xs) {
-        tiles.push(await shoot(`p${n}-${x}-${y}`,
-          ["-r", String(dpi), "-x", String(x), "-y", String(y), "-W", String(TILE), "-H", String(TILE)]));
+      for (let k = 0; k < coords.length; k += TILE_PARALLEL) {
+        tiles.push(...await Promise.all(coords.slice(k, k + TILE_PARALLEL).map(([x, y]) =>
+          shoot(`p${n}-${x}-${y}`,
+            ["-r", String(dpi), "-x", String(x), "-y", String(y), "-W", String(TILE), "-H", String(TILE)]))));
       }
       pages.push({ overview, tiles });
     }
