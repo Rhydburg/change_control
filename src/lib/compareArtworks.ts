@@ -10,14 +10,14 @@ export async function compareArtworks(file1: File, file2: File, onStatus: (s: st
   const extract = (f: File) => {
     const body = new FormData();
     body.append("file", f);
-    return call("/api/ocr-extract", { method: "POST", body });
+    return call("/api/extraction", { method: "POST", body });
   };
   onStatus("Reading first artwork…");
   const a = await extract(file1);
   onStatus("Reading second artwork…");
   const b = await extract(file2);
   onStatus("Comparing…");
-  return call("/api/ocr-compare", {
+  return call("/api/compare", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ text1: a.text, text2: b.text, fileName1: a.fileName, fileName2: b.fileName }),
